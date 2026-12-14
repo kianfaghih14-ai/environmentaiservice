@@ -1,0 +1,445 @@
+# =============================================================================
+# سامانه ملی فرماندهی، دیده‌بانی و هوش مصنوعی محیط زیست ایران
+# National Environmental Command & AI Intelligence Center
+# File: .github/workflows/update_news.yml (File 6 of 6)
+# SRS v1.0 — schema_version=7.0
+# =============================================================================
+#
+# معماری اجرا:
+#   GitHub Actions (cron هر ۲ ساعت)
+#     └─► actions/checkout@v7
+#     └─► actions/setup-python@v7 (Python 3.12)
+#     └─► pip install (requirements.txt)
+#     └─► python agent.py
+#     └─► git commit + push (news_data.json)
+#
+# پیش‌نیازها:
+#   ۱. ریپازیتوری باید Public باشد (برای GitHub Pages)
+#   ۲. Settings → Actions → General → Workflow permissions
+#      باید روی «Read and write permissions» تنظیم شود
+#   ۳. Settings → Pages → Source: Deploy from a branch → main → / (root)
+# =============================================================================
+
+name: "🌿 رصد محیط زیست — بروزرسانی خودکار اخبار"
+
+# =============================================================================
+# §1 — زمان‌بندی و رویدادهای فعال‌ساز (Triggers)
+# =============================================================================
+
+on:
+
+  # ── اجرای خودکار: هر ۲ ساعت یک‌بار (در دقیقه ۱۵) ──────────────────────
+  # فرمت: دقیقه ساعت روز ماه روزهفته
+  # "15 */2 * * *" = دقیقه ۱۵ از هر ساعت زوج (00:15، 02:15، 04:15، ...)
+  schedule:
+    - cron: "15 */2 * * *"
+
+  # ── اجرای دستی از پنل GitHub ────────────────────────────────────────────
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "دلیل اجرای دستی (اختیاری)"
+        required: false
+        default:   "بروزرسانی دستی توسط اپراتور"
+        type:      string
+      force_commit:
+        description: "حتی اگر تغییری نباشد، commit بزن"
+        required: false
+        default:  false
+        type:     boolean
+
+# =============================================================================
+# §2 — کنترل همزمانی (Concurrency Control)
+# =============================================================================
+# جلوگیری از اجرای موازی چند workflow روی یک ریپازیتوری
+# cancel-in-progress: false → اجرای جاری لغو نمی‌شود؛ جدید منتظر می‌ماند
+
+concurrency:
+  group:              "news-update"
+  cancel-in-progress: false
+
+# =============================================================================
+# §3 — مجوزها (Permissions)
+# =============================================================================
+# contents: write → لازم برای git commit و push
+# برای سایر منابع فقط read
+
+permissions:
+  contents: write
+  actions:  read
+  checks:   read
+
+# =============================================================================
+# §4 — متغیرهای محیطی سراسری (Global Environment Variables)
+# =============================================================================
+
+env:
+  PYTHON_VERSION:  "3.12"
+  NEWS_JSON_FILE:  "news_data.json"
+  BOT_NAME:        "doe-env-bot"
+  BOT_EMAIL:       "doe-env-bot@users.noreply.github.com"
+  TZ:              "Asia/Tehran"
+
+# =============================================================================
+# §5 — تعریف Job اصلی (Main Job)
+# =============================================================================
+
+jobs:
+
+  update-news:
+    name:    "📡 دریافت، پردازش و انتشار اخبار محیط زیست"
+    runs-on: ubuntu-24.04
+
+    # حداکثر زمان اجرا: ۱۰ دقیقه (SRS: agent.py ≤ 120s + overhead)
+    timeout-minutes: 10
+
+    # =========================================================================
+    # §6 — مراحل اجرا (Steps)
+    # =========================================================================
+
+    steps:
+
+      # ── Step 1: Checkout ──────────────────────────────────────────────────
+      - name: "📥 دریافت کد از ریپازیتوری"
+        uses: actions/checkout@v7
+        with:
+          # fetch-depth: 1 → فقط آخرین commit (سریع‌تر)
+          fetch-depth: 1
+          # token پیش‌فرض GITHUB_TOKEN با مجوز write
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # ── Step 2: Setup Python ─────────────────────────────────────────────
+      - name: "🐍 راه‌اندازی Python ${{ env.PYTHON_VERSION }}"
+        uses: actions/setup-python@v7
+        with:
+          python-version:  ${{ env.PYTHON_VERSION }}
+          # کش وابستگی‌ها با pip برای تسریع build
+          cache:           "pip"
+          cache-dependency-path: "requirements.txt"
+
+      # ── Step 3: نمایش نسخه Python ────────────────────────────────────────
+      - name: "🔍 بررسی نسخه Python و محیط"
+        run: |
+          echo "──────────────────────────────────────────"
+          echo "  مرکز فرماندهی محیط زیست ایران"
+          echo "  schema_version: 7.0 | SRS v1.0"
+          echo "──────────────────────────────────────────"
+          python --version
+          python -c "import sys; assert sys.version_info >= (3,12), 'Python 3.12+ required!'"
+          echo "✅ Python ${{ env.PYTHON_VERSION }} تأیید شد"
+          echo "📂 فایل‌های موجود:"
+          ls -lh
+          echo "──────────────────────────────────────────"
+
+      # ── Step 4: نصب وابستگی‌ها ───────────────────────────────────────────
+      - name: "📦 نصب وابستگی‌های Python (requirements.txt)"
+        run: |
+          echo "🔄 بروزرسانی pip..."
+          python -m pip install --upgrade pip --quiet
+
+          echo "📥 نصب پکیج‌ها..."
+          pip install \
+            --require-hashes \
+            --no-deps \
+            -r requirements.txt \
+          || \
+          pip install \
+            --no-cache-dir \
+            -r requirements.txt
+
+          echo ""
+          echo "✅ پکیج‌های نصب‌شده:"
+          pip list | grep -E "feedparser|requests|jdatetime|beautifulsoup4|lxml"
+          echo "──────────────────────────────────────────"
+
+      # ── Step 5: اجرای agent.py ────────────────────────────────────────────
+      - name: "🤖 اجرای agent.py — رصد و پردازش اخبار"
+        id:   run-agent
+        run: |
+          echo "🚀 شروع رصد اخبار: $(TZ=Asia/Tehran date '+%Y/%m/%d %H:%M')"
+          echo "──────────────────────────────────────────"
+
+          # اجرا با timeout 110 ثانیه (SRS: ≤ 120s)
+          timeout 110 python agent.py
+
+          EXIT_CODE=$?
+          echo "──────────────────────────────────────────"
+
+          if [ $EXIT_CODE -eq 124 ]; then
+            echo "❌ خطا: agent.py بیش از ۱۱۰ ثانیه طول کشید (timeout)"
+            exit 1
+          elif [ $EXIT_CODE -ne 0 ]; then
+            echo "❌ خطا: agent.py با کد $EXIT_CODE خارج شد"
+            exit $EXIT_CODE
+          fi
+
+          echo "✅ agent.py با موفقیت اجرا شد"
+
+      # ── Step 6: اعتبارسنجی news_data.json ───────────────────────────────
+      - name: "🔎 اعتبارسنجی فایل news_data.json"
+        id:   validate-json
+        run: |
+          echo "🔍 بررسی فایل ${{ env.NEWS_JSON_FILE }}..."
+
+          # وجود فایل
+          if [ ! -f "${{ env.NEWS_JSON_FILE }}" ]; then
+            echo "❌ فایل ${{ env.NEWS_JSON_FILE }} یافت نشد!"
+            exit 1
+          fi
+
+          # حجم فایل (باید بزرگ‌تر از ۵۰۰ بایت باشد)
+          FILE_SIZE=$(stat -c%s "${{ env.NEWS_JSON_FILE }}" 2>/dev/null || stat -f%z "${{ env.NEWS_JSON_FILE }}")
+          echo "📊 حجم فایل: ${FILE_SIZE} bytes"
+
+          if [ "$FILE_SIZE" -lt 500 ]; then
+            echo "❌ فایل خیلی کوچک است (${FILE_SIZE} bytes) — احتمالاً ناقص"
+            exit 1
+          fi
+
+          # اعتبارسنجی JSON با Python
+          python - <<'PYEOF'
+          import json, sys
+
+          SCHEMA_VERSION = "7.0"
+          REQUIRED_TOP   = ["schema_version", "last_updated", "generated_at",
+                            "statistics", "category_meta", "news"]
+          REQUIRED_ITEM  = ["id", "title", "summary", "link", "agency", "section",
+                            "category", "province", "strategic_asset", "stance",
+                            "crisis_score", "severity", "timestamp", "jalali_date"]
+          VALID_CATEGORIES = ["human_env", "natural_env", "marine_wetlands",
+                              "climate_soil", "governance_rangers"]
+          VALID_SEVERITIES = ["critical", "warning", "normal"]
+          VALID_STANCES    = ["critical_of_doe", "positive_action", "neutral_report"]
+
+          try:
+              with open("news_data.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except json.JSONDecodeError as e:
+              print(f"❌ خطای JSON: {e}")
+              sys.exit(1)
+
+          errors = []
+
+          # بررسی کلیدهای اصلی
+          for k in REQUIRED_TOP:
+              if k not in data:
+                  errors.append(f"کلید اصلی موجود نیست: {k}")
+
+          # بررسی schema_version
+          if data.get("schema_version") != SCHEMA_VERSION:
+              errors.append(f"schema_version نادرست: {data.get('schema_version')} (انتظار: {SCHEMA_VERSION})")
+
+          # بررسی generated_at
+          if not isinstance(data.get("generated_at"), int) or data["generated_at"] <= 0:
+              errors.append("generated_at باید عدد صحیح یونیکس مثبت باشد")
+
+          # بررسی آرایه news
+          news = data.get("news", [])
+          if not isinstance(news, list):
+              errors.append("فیلد news باید آرایه باشد")
+          elif len(news) == 0:
+              print("⚠️  هشدار: آرایه news خالی است (ممکن است همه فیدها ناموفق بوده باشند)")
+          else:
+              for i, item in enumerate(news[:10]):  # بررسی ۱۰ مورد اول
+                  for k in REQUIRED_ITEM:
+                      if k not in item:
+                          errors.append(f"آیتم {i}: کلید '{k}' وجود ندارد")
+                  if item.get("category") not in VALID_CATEGORIES:
+                      errors.append(f"آیتم {i}: category نامعتبر: {item.get('category')}")
+                  if item.get("severity") not in VALID_SEVERITIES:
+                      errors.append(f"آیتم {i}: severity نامعتبر: {item.get('severity')}")
+                  if item.get("stance") not in VALID_STANCES:
+                      errors.append(f"آیتم {i}: stance نامعتبر: {item.get('stance')}")
+                  if not isinstance(item.get("crisis_score"), int):
+                      errors.append(f"آیتم {i}: crisis_score باید int باشد")
+                  if not isinstance(item.get("timestamp"), int) or item.get("timestamp", 0) <= 0:
+                      errors.append(f"آیتم {i}: timestamp نامعتبر")
+
+          if errors:
+              print("❌ خطاهای اعتبارسنجی:")
+              for e in errors:
+                  print(f"   • {e}")
+              sys.exit(1)
+
+          # گزارش موفق
+          stats = data.get("statistics", {})
+          print(f"✅ اعتبارسنجی موفق:")
+          print(f"   schema_version : {data['schema_version']}")
+          print(f"   last_updated   : {data['last_updated']}")
+          print(f"   total          : {stats.get('total', 0)}")
+          print(f"   last_24h       : {stats.get('last_24h', 0)}")
+          print(f"   critical_count : {stats.get('critical_count', 0)}")
+          print(f"   warning_count  : {stats.get('warning_count', 0)}")
+          print(f"   defcon_level   : {stats.get('defcon_level', '?')} — {stats.get('defcon_label', '?')}")
+          PYEOF
+
+          echo "──────────────────────────────────────────"
+
+      # ── Step 7: استخراج متادیتا برای commit message ──────────────────────
+      - name: "📊 استخراج آمار برای پیام commit"
+        id:   extract-stats
+        run: |
+          python - <<'PYEOF'
+          import json, os
+
+          with open("news_data.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          stats        = data.get("statistics", {})
+          critical_c   = stats.get("critical_count", 0)
+          warning_c    = stats.get("warning_count",  0)
+          total        = stats.get("total",           0)
+          last_24h     = stats.get("last_24h",        0)
+          defcon_level = stats.get("defcon_level",    5)
+          defcon_label = stats.get("defcon_label",    "وضعیت عادی")
+          last_updated = data.get("last_updated",     "")
+
+          # پیشوند commit بر اساس تعداد بحران قرمز
+          if critical_c > 0:
+              prefix = f"🚨 بحران زیست‌محیطی ({critical_c} مورد)"
+          else:
+              prefix = "🌿 رصد عادی"
+
+          top_crisis_title    = stats.get("top_crisis_title",    "")
+          top_crisis_province = stats.get("top_crisis_province", "")
+
+          # ذخیره در GITHUB_OUTPUT
+          env_file = os.environ.get("GITHUB_OUTPUT", "")
+          if env_file:
+              with open(env_file, "a", encoding="utf-8") as ef:
+                  ef.write(f"COMMIT_PREFIX={prefix}\n")
+                  ef.write(f"CRITICAL_COUNT={critical_c}\n")
+                  ef.write(f"WARNING_COUNT={warning_c}\n")
+                  ef.write(f"TOTAL_NEWS={total}\n")
+                  ef.write(f"LAST_24H={last_24h}\n")
+                  ef.write(f"DEFCON_LEVEL={defcon_level}\n")
+                  ef.write(f"DEFCON_LABEL={defcon_label}\n")
+                  ef.write(f"LAST_UPDATED={last_updated}\n")
+                  ef.write(f"TOP_CRISIS_TITLE={top_crisis_title[:60]}\n")
+                  ef.write(f"TOP_CRISIS_PROVINCE={top_crisis_province}\n")
+
+          print(f"📋 متادیتا استخراج شد:")
+          print(f"   COMMIT_PREFIX        = {prefix}")
+          print(f"   CRITICAL_COUNT       = {critical_c}")
+          print(f"   WARNING_COUNT        = {warning_c}")
+          print(f"   TOTAL_NEWS           = {total}")
+          print(f"   LAST_24H             = {last_24h}")
+          print(f"   DEFCON               = {defcon_level} — {defcon_label}")
+          print(f"   LAST_UPDATED         = {last_updated}")
+          if top_crisis_title:
+              print(f"   TOP_CRISIS_TITLE     = {top_crisis_title[:60]}")
+              print(f"   TOP_CRISIS_PROVINCE  = {top_crisis_province}")
+          PYEOF
+
+      # ── Step 8: تنظیم Git و Commit ───────────────────────────────────────
+      - name: "💾 Commit و Push فایل news_data.json"
+        env:
+          COMMIT_PREFIX:        ${{ steps.extract-stats.outputs.COMMIT_PREFIX }}
+          CRITICAL_COUNT:       ${{ steps.extract-stats.outputs.CRITICAL_COUNT }}
+          WARNING_COUNT:        ${{ steps.extract-stats.outputs.WARNING_COUNT }}
+          TOTAL_NEWS:           ${{ steps.extract-stats.outputs.TOTAL_NEWS }}
+          LAST_24H:             ${{ steps.extract-stats.outputs.LAST_24H }}
+          DEFCON_LEVEL:         ${{ steps.extract-stats.outputs.DEFCON_LEVEL }}
+          DEFCON_LABEL:         ${{ steps.extract-stats.outputs.DEFCON_LABEL }}
+          LAST_UPDATED:         ${{ steps.extract-stats.outputs.LAST_UPDATED }}
+          TOP_CRISIS_PROVINCE:  ${{ steps.extract-stats.outputs.TOP_CRISIS_PROVINCE }}
+          FORCE_COMMIT:         ${{ inputs.force_commit || 'false' }}
+        run: |
+          # ── تنظیم هویت Git ──────────────────────────────────────────────
+          git config user.name  "${{ env.BOT_NAME }}"
+          git config user.email "${{ env.BOT_EMAIL }}"
+
+          # ── بررسی تغییرات ───────────────────────────────────────────────
+          git add "${{ env.NEWS_JSON_FILE }}"
+
+          # اگر تغییری نباشد و force_commit هم false باشد، skip
+          if git diff --staged --quiet; then
+            if [ "${FORCE_COMMIT}" = "true" ]; then
+              echo "ℹ️  تغییری در فایل نیست، اما force_commit=true است — ادامه می‌دهیم"
+              # یک تغییر کوچک برای امکان commit
+              python -c "
+          import json, time
+          with open('${{ env.NEWS_JSON_FILE }}', 'r', encoding='utf-8') as f:
+              d = json.load(f)
+          d['_force_updated_at'] = int(time.time())
+          with open('${{ env.NEWS_JSON_FILE }}', 'w', encoding='utf-8') as f:
+              json.dump(d, f, ensure_ascii=False, indent=2)
+              "
+              git add "${{ env.NEWS_JSON_FILE }}"
+            else
+              echo "ℹ️  تغییری در ${{ env.NEWS_JSON_FILE }} وجود ندارد — commit رد شد"
+              echo "✅ پایان موفق (بدون commit)"
+              exit 0
+            fi
+          fi
+
+          # ── ساخت پیام Commit ─────────────────────────────────────────────
+          COMMIT_BODY="رصد خودکار: ${LAST_UPDATED}
+          
+📊 آمار این چرخه:
+  • کل اخبار     : ${TOTAL_NEWS}
+  • اخبار ۲۴h    : ${LAST_24H}
+  • 🔴 بحران     : ${CRITICAL_COUNT}
+  • 🟠 هشدار     : ${WARNING_COUNT}
+  • 🛡️  DEFCON   : ${DEFCON_LEVEL} — ${DEFCON_LABEL}"
+
+          # اضافه کردن کانون بحران اگر وجود دارد
+          if [ -n "${TOP_CRISIS_PROVINCE}" ]; then
+            COMMIT_BODY="${COMMIT_BODY}
+  • 📍 کانون     : ${TOP_CRISIS_PROVINCE}"
+          fi
+
+          COMMIT_MSG="${COMMIT_PREFIX} | ${LAST_UPDATED}
+          
+${COMMIT_BODY}
+
+---
+Workflow : ${{ github.workflow }}
+Run ID   : ${{ github.run_id }}
+Run #    : ${{ github.run_number }}
+Triggered: ${{ github.event_name }}"
+
+          git commit -m "${COMMIT_MSG}"
+
+          # ── Push به main ─────────────────────────────────────────────────
+          echo "🔄 Push به ریپازیتوری..."
+          git push origin HEAD:main
+
+          echo ""
+          echo "══════════════════════════════════════════"
+          echo "  ✅ news_data.json با موفقیت منتشر شد"
+          echo "  🌐 GitHub Pages در چند ثانیه بروز می‌شود"
+          echo "══════════════════════════════════════════"
+
+      # ── Step 9: گزارش نهایی ──────────────────────────────────────────────
+      - name: "📋 گزارش نهایی چرخه رصد"
+        if: always()
+        env:
+          CRITICAL_COUNT: ${{ steps.extract-stats.outputs.CRITICAL_COUNT }}
+          DEFCON_LEVEL:   ${{ steps.extract-stats.outputs.DEFCON_LEVEL }}
+          DEFCON_LABEL:   ${{ steps.extract-stats.outputs.DEFCON_LABEL }}
+          TOTAL_NEWS:     ${{ steps.extract-stats.outputs.TOTAL_NEWS }}
+          LAST_UPDATED:   ${{ steps.extract-stats.outputs.LAST_UPDATED }}
+        run: |
+          echo ""
+          echo "══════════════════════════════════════════"
+          echo "  سامانه ملی فرماندهی محیط زیست ایران"
+          echo "  گزارش پایان چرخه رصد"
+          echo "══════════════════════════════════════════"
+          echo "  آخرین رصد  : ${LAST_UPDATED}"
+          echo "  کل اخبار   : ${TOTAL_NEWS}"
+          echo "  DEFCON      : ${DEFCON_LEVEL} — ${DEFCON_LABEL}"
+          echo "  بحران قرمز  : ${CRITICAL_COUNT}"
+          echo "  Run ID      : ${{ github.run_id }}"
+          echo "  Run Number  : ${{ github.run_number }}"
+          echo "  Trigger     : ${{ github.event_name }}"
+          echo "  Repository  : ${{ github.repository }}"
+          echo "  Branch      : ${{ github.ref_name }}"
+          echo "══════════════════════════════════════════"
+
+          # هشدار بحران در لاگ
+          if [ "${CRITICAL_COUNT:-0}" -gt 0 ]; then
+            echo ""
+            echo "  🚨🚨🚨 هشدار: ${CRITICAL_COUNT} بحران قرمز ثبت شده 🚨🚨🚨"
+            echo ""
+          fi
